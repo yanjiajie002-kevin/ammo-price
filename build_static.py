@@ -1,90 +1,64 @@
-#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""把 data/store.json 导出成页面直接读取的 data.json（GitHub Pages 静态版）。"""
+"""把 data/store.json 导出成页面直接读的 data.json"""
+import json, os, time
+from datetime import datetime
 
-import io
-import json
-import os
-import time
-
-HERE = os.path.dirname(os.path.abspath(__file__))
-STORE = os.path.join(HERE, "data", "store.json")
-OUT = os.path.join(HERE, "data.json")
-
-KEEP_DAYS = 30
-RAW_DAYS = 3          # 最近 3 天保留全部点位，更早的按小时抽样
-MAX_POINTS = 1200     # 单件点位上限
+BASE = os.path.dirname(os.path.abspath(__file__))
+STORE = os.path.join(BASE, "data", "store.json")
+OUT = os.path.join(BASE, "data.json")
 
 
-def slim(seq, now_ms):
-    raw_since = now_ms - RAW_DAYS * 86400 * 1000
-    out, bucket, last = [], None, None
-    for t, p in seq:
-        if t < now_ms - KEEP_DAYS * 86400 * 1000:
-            continue
-        if t >= raw_since:
-            out.append([t, p])
-            bucket = t // 3600000
-            last = p
-        else:
-            b = t // 3600000
-            if b != bucket:
-                out.append([t, p])
-                bucket, last = b, p
-            else:
-                out[-1] = [t, p]
-                last = p
-    return out[-MAX_POINTS:]
+def ts_of(iso):
+    if not iso:
+        return None
+    try:
+        return int(datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp())
+    except Exception:
+        return None
 
 
 def main():
-    if not os.path.exists(STORE):
-        raise SystemExit("缺少 data/store.json，先跑一次采集。")
-    with io.open(STORE, "r", encoding="utf-8") as f:
+    with open(STORE, encoding="utf-8") as f:
         store = json.load(f)
 
-    now = int(time.time() * 1000)
-    items, ticks = [], {}
-    for rec in store.get("items", {}).values():
-        seq = rec.get("ticks") or []
-        spark = [round(p, 2) for _, p in seq[-32:]]
-        if not spark or spark[-1] != round(rec.get("price", 0), 2):
-            spark.append(round(rec.get("price", 0), 2))
+    items = []
+    for slug, rec in store.get("items", {}).items():
+        pts = rec.get("p") or []
+        if not pts:
+            continue
+        last = pts[-1]
+        prev = pts[-2] if len(pts) > 1 else None
+        hist = [x[1] for x in pts]
+        price = last[1]
+        delta = (price - prev[1]) if prev else None
+        pct = ((price - prev[1]) / prev[1] * 100) if prev and prev[1] else None
         items.append({
-            "k": rec["key"],
-            "n": rec.get("name", rec["key"]),
-            "lv": rec.get("level", 0),
-            "p": rec.get("price", 0),
-            "c1": rec.get("c1", 0),
-            "c7": rec.get("c7", 0),
-            "c30": rec.get("c30", 0),
-            "lo": rec.get("low", 0),
-            "hi": rec.get("high", 0),
-            "s": spark[-32:],
+            "slug": slug, "name": rec.get("n"), "grade": rec.get("g"),
+            "price": price, "prev": prev[1] if prev else None,
+            "delta": delta, "pct": pct,
+            "ch24": last[2] if len(last) > 2 else None,
+            "ch7": last[3] if len(last) > 3 else None,
+            "low": min(hist), "high": max(hist),
+            "hist": hist[-48:],
         })
-        ticks[rec["key"]] = slim(seq, now)
 
-    items.sort(key=lambda x: x["n"])
-    payload = {
+    feed_ts = ts_of(store.get("feed_at"))
+    data = {
         "meta": {
-            "mode": "static",
-            "serverTime": now,
-            "lastPoll": store.get("updateTime", 0),
-            "sourceUpdated": store.get("sourceUpdated", ""),
-            "pollSeconds": 1200,
+            "generatedAt": int(time.time()),
+            "feedAt": store.get("feed_at"),
+            "feedTs": feed_ts,
+            "syncAt": store.get("sync_at"),
+            "nextSyncAt": store.get("next_sync_at"),
+            "intervalMin": store.get("interval_min"),
             "count": len(items),
-            "source": "deltaforcetools.gg · 拍卖行 / 弹药",
+            "firstRound": all(i["delta"] is None for i in items),
         },
-        "items": items,
-        "ticks": ticks,
+        "items": sorted(items, key=lambda x: -(abs(x["ch24"] or 0))),
     }
-
-    with io.open(OUT, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
-
-    points = sum(len(v) for v in ticks.values())
-    print("导出 %d 件 / %d 点位，data.json %.1f KB"
-          % (len(items), points, os.path.getsize(OUT) / 1024.0))
+    with open(OUT, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+    print("导出 data.json：%d 种子弹 | 价格时间 %s" % (len(items), store.get("feed_at")))
 
 
 if __name__ == "__main__":
