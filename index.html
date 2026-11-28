@@ -253,12 +253,22 @@ function render(){
     点任意一行看该子弹的采样曲线；顶部按钮可一键筛出全部上涨 / 下跌的子弹。`;
 }
 
+const RAW_URL="https://raw.githubusercontent.com/yanjiajie002-kevin/ammo-price/main/data.json";
+
 async function load(){
   try{
-    const res=await fetch("data.json?t="+Date.now(),{cache:"no-store"});
-    if(!res.ok) throw new Error("data.json 读取失败 "+res.status);
-    DATA=await res.json(); render();
-  }catch(e){ $("#banner").innerHTML=`<b style="color:var(--accent)">读取失败：${e.message}</b>`; }
+    // 优先读 raw（提交后几秒生效，不用等 Pages 重新构建）
+    let res=await fetch(RAW_URL+"?t="+Date.now(),{cache:"no-store"});
+    if(!res.ok) throw new Error("raw "+res.status);
+    DATA=await res.json();
+  }catch(e1){
+    try{
+      const res2=await fetch("data.json?t="+Date.now(),{cache:"no-store"});
+      if(!res2.ok) throw new Error("本地 "+res2.status);
+      DATA=await res2.json();
+    }catch(e2){ $("#banner").innerHTML=`<b style="color:var(--accent)">读取失败：${e1.message} / ${e2.message}</b>`; return; }
+  }
+  render();
 }
 
 function openDrawer(r){
